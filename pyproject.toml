@@ -1,0 +1,18 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "castable-brick-rank"
+version = "1.0.0"
+description = "Refractory castable and furnace brick recipe ranking alignment with micro-batch gradient accumulation"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+castable-brick-rank = "castable_brick_rank.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
