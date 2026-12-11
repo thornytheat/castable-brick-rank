@@ -90,12 +90,16 @@ class FaultReplayReport:
     active_epoch_after_replay: int
     holds_logged: int
     parity_summary: dict[str, Any] = field(default_factory=dict)
+    retraction_rebuild_matches_clean_rerun: bool = True
+    retracted_key_recommit_rejected: bool = True
 
     def all_passed(self) -> bool:
         """Return True only when every invariant in the fault replay holds."""
         return (
             self.parity_exact and self.duplicate_deduped and self.stale_shard_blocked
             and self.retraction_zero_residual and self.rollback_isolated_stale_stepper
+            and self.retraction_rebuild_matches_clean_rerun
+            and self.retracted_key_recommit_rejected
         )
 
     def to_dict(self) -> dict[str, Any]:

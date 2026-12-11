@@ -32,7 +32,11 @@ class RefractoryRankingPipeline:
         self._batcher = LiningRequestBatcher()
         self._aligner = AluminaFeatureAligner()
         self._folder = FurnaceShardFolder()
-        self._ckpt_log = RefractoryCheckpointLog(db_path=db_path, initial_weights=self._opt_config.initial_weights)
+        self._ckpt_log = RefractoryCheckpointLog(
+            db_path=db_path,
+            initial_weights=self._opt_config.initial_weights,
+            optimizer_config=self._opt_config,
+        )
         active = self._ckpt_log.get_active_epoch()
         self._fence = SpallDriftFence(policy=fence_policy, active_epoch=active.epoch_id)
         self._stepper = FormulaRankStepper(config=self._opt_config, epoch_id=active.epoch_id, campaign_step=active.campaign_step)
@@ -90,7 +94,7 @@ class RefractoryRankingPipeline:
                 self._folder.fold_shard(
                     shard_id,
                     [aligned_by_key[(c.zone_id, c.furnace_id, c.recipe_id, c.campaign_ts, c.seq_no)] for c in shards[shard_id]],
-                    self._stepper.weights,
+                    active.weights,
                     epoch_id=fold_epoch,
                 )
                 for shard_id in sorted(shards)

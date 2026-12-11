@@ -39,7 +39,7 @@ PYTHONPATH=src python3 -m castable_brick_rank.cli serve --host 127.0.0.1 --port 
 - `furnace_shard_fold`：基于 `10^11` 固定缩放因子的精确整数规范规约器，实现跨炉衬分片的无序/微批/填充 bit-exact 合并与无漂移晚到分片撤回。
 - `spall_drift_fence`：抗剥落异常分片的稳健中位数-偏差检测、平滑衰减与隔离仲裁，提供极端对数几率安全归一化与过期轮次拦截。
 - `formula_rank_step`：微批配方排序梯度定点累积、L2 范数上限裁剪、炉役衰减学习率调度与轮次围栏隔离。
-- `refrac_ckpt_log`：基于 SQLite WAL 模式的检查点账本（`refrac_epochs`、`lining_commits`、`spall_holds`），通过 `BEGIN IMMEDIATE` 乐观并发锁、幂等批次去重、精确整数撤回与带新围栏轮次的回滚隔离下游过期累积器。
+- `refrac_ckpt_log`：基于 SQLite WAL 模式的检查点账本（`refrac_epochs`、`lining_commits`、`spall_holds`），通过 `BEGIN IMMEDIATE` 乐观并发锁、幂等批次去重、撤回墓碑与基于有效批次账本重放的权重/步数规范重建、精确整数撤回与带新围栏轮次的回滚隔离下游过期累积器；已撤回批号永久拒绝重传。
 - `recipe_reconciler`：六种调度路径（单条、微批、全批、乱序、多分片、填充掩码）严格一致性探针、故障注入回放以及基于 `tracemalloc` 的线性内存基线探测。
 
 ## HTTP JSON 接口
@@ -50,8 +50,9 @@ PYTHONPATH=src python3 -m castable_brick_rank.cli serve --host 127.0.0.1 --port 
 - `GET /routes`：返回全部已注册接口清单。
 - `POST /api/v1/refrac/commit`：提交耐火配方候选批次，完成因果过滤、特征对齐、异常分片拦截、微批排序更新与 WAL 持久化。
 - `GET /api/v1/refrac/epochs`：查询检查点轮次历史及抗剥落异常分片隔离记录。
-- `POST /api/v1/refrac/retract`：按 `batch_key` 执行晚到或失真分片的精确 `10^11` 整数撤回并推进轮次。
-- `POST /api/v1/refrac/rollback`：回滚至目标检查点轮次并分配全新单调围栏轮次，阻断陈旧工作节点写入。
+- `POST /api/v1/refrac/retract`：按 `batch_key` 执行晚到或失真分片的精确 `10^11` 整数撤回，标记永久墓碑并按有效批次重放重建精排权重与炉役步数，推进轮次。
+- `POST /api/v1/refrac/rollback`：回滚至目标检查点轮次并分配全新单调围栏轮次，按目标边界内未撤回批次重放恢复，阻断陈旧工作节点写入且不复活已撤回废批。
+- 已撤回的 `batch_key` 再次 `POST /api/v1/refrac/commit` 将明确返回 `409`（`error_code="retracted_batch_key"`），须使用新批号重传。
 
 详细数据结构与接口契约见 `docs/SPEC.md`，架构权衡见 `docs/DESIGN.md`，运维排障流程见 `docs/RUNBOOK.md`。
 

@@ -17,6 +17,7 @@ from castable_brick_rank.recipe_reconciler.contracts import (
     FaultReplayReport, MemoryProbeReport, ParityProbeReport, ScheduleOutcome,
 )
 from castable_brick_rank.refrac_ckpt_log.service import RefractoryCheckpointLog, compute_payload_digest
+from castable_brick_rank.refrac_ckpt_log.contracts import RetractedBatchError
 from castable_brick_rank.spall_drift_fence.service import SpallDriftFence
 
 _ZONES = ("slag_line", "impact_pad", "hearth_bottom", "tuyere_ring")
@@ -196,7 +197,11 @@ class RecipeParityReconciler:
     def run_fault_replay(self, candidates: Sequence[RecipeCandidate], cutoff_ts: int) -> FaultReplayReport:
         """Replay duplicate commits, stale-epoch shards, late retraction, and rollback."""
         parity = self.run_parity_probe(candidates, cutoff_ts=cutoff_ts)
-        ckpt_log = RefractoryCheckpointLog(":memory:", initial_weights=self._opt_config.initial_weights)
+        ckpt_log = RefractoryCheckpointLog(
+            ":memory:",
+            initial_weights=self._opt_config.initial_weights,
+            optimizer_config=self._opt_config,
+        )
         try:
             stepper = FormulaRankStepper(config=self._opt_config, epoch_id=0, campaign_step=0)
             fence = SpallDriftFence(active_epoch=0)
@@ -226,6 +231,22 @@ class RecipeParityReconciler:
             stale_verdict = fence.arbitrate_shards([stale_ledger], expected_epoch=commit_b.epoch_id)
             retract_res = ckpt_log.retract_batch("batch-B", reason="late_kiln_correction")
 
+            # Retraction must rebuild weights/step exactly like a clean rerun
+            # containing only batch-A (the sole surviving effective commit).
+            retraction_rebuild_matches_clean = (
+                not retract_res.already_retracted
+                and retract_res.rebuilt_campaign_step == step_a.campaign_step
+                and tuple(retract_res.rebuilt_weights) == tuple(step_a.next_weights)
+            )
+
+            # Re-uploading the withdrawn batch under its original key must be
+            # explicitly rejected instead of returning the old receipt.
+            retracted_key_recommit_rejected = False
+            try:
+                ckpt_log.commit_batch("batch-B", 1, digest_b, step_b, verdict_b.accepted_ledgers)
+            except RetractedBatchError:
+                retracted_key_recommit_rejected = True
+
             rb = ckpt_log.rollback_to_epoch(commit_a.epoch_id, reason="fault_replay_rollback")
             stepper.reset_to_checkpoint(rb.new_fence_epoch, rb.restored_weights, rb.restored_campaign_step)
             fence.sync_epoch(rb.new_fence_epoch)
@@ -252,6 +273,8 @@ class RecipeParityReconciler:
                     "all_exact_match": parity.all_exact_match, "max_weight_drift": parity.max_weight_drift,
                     "max_fixed_grad_diff": parity.max_fixed_grad_diff, "ranking_order_match": parity.ranking_order_match,
                 },
+                retraction_rebuild_matches_clean_rerun=retraction_rebuild_matches_clean,
+                retracted_key_recommit_rejected=retracted_key_recommit_rejected,
             )
         finally:
             ckpt_log.close()

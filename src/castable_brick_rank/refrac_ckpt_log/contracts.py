@@ -25,6 +25,32 @@ class IdempotencyConflictError(RuntimeError):
         super().__init__(f"idempotency conflict for batch_key={batch_key}: {incoming_digest} != {existing_digest}")
 
 
+class RetractedBatchError(IdempotencyConflictError):
+    """Raised when a batch_key whose commit was retracted is reused for upload.
+
+    Retraction is a permanent tombstone in the ledger: a distorted or otherwise
+    withdrawn batch must never re-enter fine ranking under its original key.
+    Corrected data has to be submitted under a fresh ``batch_key``.
+
+    It is a specialization of :class:`IdempotencyConflictError` so callers that
+    only handle idempotency/conflict failures still catch it, while the HTTP
+    layer can emit a stable ``retracted_batch_key`` error code.
+    """
+
+    code = "retracted_batch_key"
+
+    def __init__(self, batch_key: str, reason: str = "batch_retracted") -> None:
+        self.batch_key = batch_key
+        self.reason = reason
+        # The digest is not the conflict cause here, so bypass
+        # IdempotencyConflictError.__init__ and initialize RuntimeError directly.
+        RuntimeError.__init__(
+            self,
+            f"batch_key={batch_key!r} was already retracted ({reason}); "
+            "re-upload under the same batch_key is rejected, please use a new batch_key",
+        )
+
+
 @dataclass(frozen=True)
 class EpochCheckpoint:
     """Persisted refractory ranking epoch state in refrac_epochs."""
@@ -79,11 +105,14 @@ class RetractionReceipt:
     retracted_items: int
     remaining_fixed_score_sum: int
     remaining_fixed_grad_sums: tuple[int, int, int, int]
+    rebuilt_weights: tuple[float, float, float, float] = ()
+    rebuilt_campaign_step: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize retraction receipt."""
         data = asdict(self)
         data["remaining_fixed_grad_sums"] = list(self.remaining_fixed_grad_sums)
+        data["rebuilt_weights"] = list(self.rebuilt_weights)
         return data
 
 

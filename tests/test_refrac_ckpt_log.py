@@ -65,7 +65,8 @@ class TestRefracCkptLog(unittest.TestCase):
     """Verify WAL persistence, optimistic locking, idempotency, retraction, and rollback."""
 
     def setUp(self) -> None:
-        self.log = RefractoryCheckpointLog(":memory:")
+        self.config = RankOptimizerConfig()
+        self.log = RefractoryCheckpointLog(":memory:", optimizer_config=self.config)
 
     def tearDown(self) -> None:
         self.log.close()
@@ -96,29 +97,40 @@ class TestRefracCkptLog(unittest.TestCase):
         self.assertEqual(ctx.exception.active_epoch, 1)
 
     def test_rollback_and_late_retraction_isolate_stale_accumulators(self) -> None:
-        stepper = FormulaRankStepper(config=RankOptimizerConfig(), epoch_id=0, campaign_step=0)
+        stepper = FormulaRankStepper(config=self.config, epoch_id=0, campaign_step=0)
         fence = SpallDriftFence(active_epoch=0)
 
+        # Canonical step receipts produced by the same deterministic stepper the
+        # recovery replay uses, so retraction rebuild must reproduce epoch 1.
         l1 = _sample_ledger("s1", epoch_id=0, score_units=4, grad_units=2)
-        s1 = _sample_step(prev_epoch=0, step_no=1, next_w0=0.31)
+        stepper.accumulate_ledger(l1)
+        s1 = stepper.apply_accumulated_step(expected_epoch=0)
         c1 = self.log.commit_batch("b1", 0, compute_payload_digest({"b": 1}), s1, [l1])
         epoch1 = self.log.get_active_epoch()
 
         l2 = _sample_ledger("s2", epoch_id=1, score_units=7, grad_units=5)
-        s2 = _sample_step(prev_epoch=1, step_no=2, next_w0=0.29)
+        stepper.accumulate_ledger(l2)
+        s2 = stepper.apply_accumulated_step(expected_epoch=1)
         c2 = self.log.commit_batch("b2", 1, compute_payload_digest({"b": 2}), s2, [l2])
         self.assertEqual(c2.epoch_id, 2)
 
-        # Late retraction subtracts exact integer ledger b2 -> matches epoch 1 sums exactly.
+        # Late retraction subtracts exact integer ledger b2 -> matches epoch 1 sums exactly,
+        # and the rebuilt weights/campaign step equal a clean rerun over b1 only.
         ret = self.log.retract_batch("b2", reason="late_zone_sensor_fault")
         self.assertFalse(ret.already_retracted)
         self.assertEqual(ret.remaining_fixed_score_sum, epoch1.fixed_score_sum)
         self.assertEqual(ret.remaining_fixed_grad_sums, epoch1.fixed_grad_sums)
+        self.assertEqual(ret.rebuilt_weights, epoch1.weights)
+        self.assertEqual(ret.rebuilt_campaign_step, epoch1.campaign_step)
+        rebuilt_epoch = self.log.get_active_epoch()
+        self.assertEqual(rebuilt_epoch.weights, epoch1.weights)
+        self.assertEqual(rebuilt_epoch.campaign_step, epoch1.campaign_step)
 
-        # Rollback to epoch 1 mints fresh fence epoch (> 3) isolating stale workers on epochs 1..3.
+        # Rollback to epoch 1 mints fresh fence epoch (> ret.new_epoch) isolating stale workers.
         rb = self.log.rollback_to_epoch(c1.epoch_id, reason="restore_clean_campaign")
         self.assertGreater(rb.new_fence_epoch, ret.new_epoch)
         self.assertEqual(rb.restored_weights, epoch1.weights)
+        self.assertEqual(rb.restored_campaign_step, epoch1.campaign_step)
 
         stepper.reset_to_checkpoint(rb.new_fence_epoch, rb.restored_weights, rb.restored_campaign_step)
         fence.sync_epoch(rb.new_fence_epoch)

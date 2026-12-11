@@ -50,9 +50,11 @@ lining_req_batch
 - 排序更新在精确整数比值求均值后施加 L2 范数上限裁剪与反比炉役衰减学习率，并量化回 `10^-11` 权重网格。
 
 ### 3.5 WAL 检查点账本与回滚围栏（`refrac_ckpt_log`）
-- SQLite 启用 `WAL` 日志模式与 `busy_timeout=5000`，所有写操作均在 `BEGIN IMMEDIATE` 显式事务内执行。
+- SQLite 启用 `WAL` 日志模式与 `busy_timeout=5000`，所有写操作均在 `BEGIN IMMEDIATE` 显式事务内执行；账本实例另持 `threading.RLock` 串行化同一连接上的并发调用，跨连接由 SQLite 写锁仲裁。
 - 通过 `batch_key` + `payload_digest` 实现幂等去重：同键同摘要直接返回历史回执不重复计数；同键异摘要返回冲突异常。
-- 执行回滚至 `target_epoch` 时，将所有后续轮次标记为 `rolled_back` 并撤回对应提交，同时分配严格递增的新围栏轮次 `max_epoch + 1`，同步重置 `spall_drift_fence` 与 `formula_rank_step`，确保任何持有旧轮次状态的延迟微批无法污染恢复后的检索模型。
+- `lining_commits.retracted` 是单调永久墓碑：撤回只置 `1`，回滚截断也只置 `1`，任何路径都不会清零；已撤回批号的再次提交在幂等查询处直接抛出 `RetractedBatchError`（HTTP `409` + `retracted_batch_key`），杜绝“重传废批拿到旧回执”。
+- **撤回即规范重建**：撤回一个批次后，账本在同一事务内流式重放全部未墓碑化提交的 `ledger_json` 精确聚合，复用 `formula_rank_step` 的十进制确定性步进，得到与“只用有效批次重跑”逐位一致的 `weights` 与 `campaign_step`；由于每个提交恰好对应一次步进且微批切分只改变分片分组，结果对 `micro_batch_size` 不敏感。重建复杂度为 O(有效批次数)、额外内存 O(1) 聚合，不重新处理候选记录，恢复尾延迟/峰值内存以同等规模干净重跑为上限。
+- 执行回滚至 `target_epoch` 时，将所有后续轮次标记为 `rolled_back`、把目标边界之后的提交置为撤回墓碑，并基于 `epoch_id <= target_epoch AND retracted = 0` 的提交重放生成严格递增的全新围栏轮次 `max_epoch + 1`（而非原样复制可能包含已撤回废批的目标快照）。因此并发撤回/回滚的任意交织收敛后，废批都不会重回精排，而同一目标版本内已确认的有效批全部恢复；随后同步重置 `spall_drift_fence` 与 `formula_rank_step`，确保任何持有旧轮次状态的延迟微批无法污染恢复后的检索模型。
 
 ## 4. 二期演进预留点
 

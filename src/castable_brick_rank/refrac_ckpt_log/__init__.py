@@ -2,7 +2,8 @@
 
 from castable_brick_rank.refrac_ckpt_log.contracts import (
     CommitLogReceipt, EpochCheckpoint, EpochConflictError,
-    IdempotencyConflictError, RetractionReceipt, RollbackReceipt,
+    IdempotencyConflictError, RetractedBatchError, RetractionReceipt,
+    RollbackReceipt,
 )
 from castable_brick_rank.refrac_ckpt_log.service import (
     RefractoryCheckpointLog, compute_payload_digest,
@@ -10,6 +11,7 @@ from castable_brick_rank.refrac_ckpt_log.service import (
 
 __all__ = [
     "CommitLogReceipt", "EpochCheckpoint", "EpochConflictError",
-    "IdempotencyConflictError", "RefractoryCheckpointLog",
-    "RetractionReceipt", "RollbackReceipt", "compute_payload_digest",
+    "IdempotencyConflictError", "RetractedBatchError",
+    "RefractoryCheckpointLog", "RetractionReceipt", "RollbackReceipt",
+    "compute_payload_digest",
 ]

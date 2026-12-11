@@ -14,6 +14,7 @@ from castable_brick_rank.pipeline import RefractoryRankingPipeline
 from castable_brick_rank.refrac_ckpt_log.contracts import (
     EpochConflictError,
     IdempotencyConflictError,
+    RetractedBatchError,
 )
 
 ROUTE_TABLE: tuple[dict[str, str], ...] = (
@@ -105,6 +106,12 @@ class RefractoryApiRouter:
             return int(HTTPStatus.BAD_REQUEST), {"error": str(exc)}
         except KeyError as exc:
             return int(HTTPStatus.NOT_FOUND), {"error": str(exc)}
+        except RetractedBatchError as exc:
+            return int(HTTPStatus.CONFLICT), {
+                "error": str(exc),
+                "error_code": RetractedBatchError.code,
+                "batch_key": exc.batch_key,
+            }
         except (EpochConflictError, IdempotencyConflictError, StaleEpochError) as exc:
             return int(HTTPStatus.CONFLICT), {"error": str(exc)}
 

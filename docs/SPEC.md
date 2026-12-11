@@ -50,8 +50,8 @@
 - `zone_id TEXT NOT NULL` / `shard_id TEXT NOT NULL`：主分区与主分片
 - `payload_digest TEXT NOT NULL`：规范化载荷 SHA-256 摘要
 - `item_count INTEGER NOT NULL`：有效入账样本数
-- `ledger_json TEXT NOT NULL`：完整 `10^11` 定点分片账本快照
-- `retracted INTEGER NOT NULL DEFAULT 0`：是否已撤回（`0/1`）
+- `ledger_json TEXT NOT NULL`：完整 `10^11` 定点分片账本快照（含该批次聚合 `fixed_weight_sum` / `fixed_score_sum` / `fixed_grad_sums`，供撤回后确定性重建）
+- `retracted INTEGER NOT NULL DEFAULT 0`：是否已撤回（`0/1`）。撤回是**单调永久墓碑**：任何时刻都不会被回滚清零；同一 `batch_key` 再次提交一律拒绝（`RetractedBatchError`，HTTP `409`，`error_code="retracted_batch_key"`），修正后的数据必须使用全新 `batch_key`
 - `created_at TEXT NOT NULL`：提交时间
 
 ### 3.3 `spall_holds`
@@ -62,16 +62,24 @@
 - `grad_norm REAL NOT NULL` / `attenuation_factor REAL NOT NULL`
 - `created_at TEXT NOT NULL`
 
+### 3.4 撤回与回滚后的规范重建（recovery replay）
+
+- 每次 `retract` 或将 `rollback` 截断到目标轮次后，账本在同一个 `BEGIN IMMEDIATE` 事务内把所有仍有效（`retracted=0`；回滚时另加 `epoch_id <= target_epoch` 边界）的提交按 `epoch_id` 顺序取出，用与提交时相同的 `RankOptimizerConfig` 与 `FormulaRankStepper`，逐条灌入 `ledger_json` 中保存的精确 `10^11` 聚合并执行一次梯度步进。
+- 重建出的 `weights` 与 `campaign_step` 与“只用有效批次按原顺序重跑”严格一致（浮点量化在十进制域确定性复现，差值为 `0.0`），且与原始 `micro_batch_size` 无关：微批切分只改变分片分组，不改变每个提交一次步进的聚合输入。
+- 重建只流式扫描提交账本（时间 O(有效批次数)，额外内存 O(1) 条聚合），不重新对齐/折叠候选记录，因此在 `bench --items 240 --batches 8` 压测规模下，恢复操作的尾延迟与峰值内存显著低于（上限不超过）一次同等规模的有效批次干净重跑。
+- `retract` 回执额外携带 `rebuilt_weights` 与 `rebuilt_campaign_step`；新插入的 active 轮次行保存同样的值，`pipeline.retract_batch` 会据此重置编排层 stepper 与围栏。
+- 并发的撤回与回滚由进程内操作锁与 SQLite `BEGIN IMMEDIATE` 写锁双重串行化；无论交织顺序如何，收敛后的 active 状态只包含未被墓碑化的有效批次：废批不可能重回精排，同一目标版本内已确认的有效批全部按重放恢复。
+
 ## 4. HTTP API 契约
 
 | 方法与路径 | 请求体关键字段 | 响应状态与语义 |
 | --- | --- | --- |
 | `GET /healthz` | 无 | `200` 返回服务状态、`active_epoch`、`fence_epoch` |
 | `GET /routes` | 无 | `200` 返回全部已注册路由列表 |
-| `POST /api/v1/refrac/commit` | `batch_key`, `window_cutoff_ts`, `records`, 可选 `micro_batch_size`, `expected_epoch` | `200` 返回提交回执、过滤统计、围栏汇总与 Top 配方；`400` 参数错误；`409` 乐观锁或幂等冲突 |
+| `POST /api/v1/refrac/commit` | `batch_key`, `window_cutoff_ts`, `records`, 可选 `micro_batch_size`, `expected_epoch` | `200` 返回提交回执、过滤统计、围栏汇总与 Top 配方；`400` 参数错误；`404` 未知批次（撤回接口）；`409` 乐观锁冲突、幂等摘要冲突，或 `batch_key` 已撤回（响应含 `error_code="retracted_batch_key"`，必须改用新批号） |
 | `GET /api/v1/refrac/epochs` | 查询参数 `?limit=25` | `200` 返回轮次历史与 `spall_holds` 记录 |
-| `POST /api/v1/refrac/retract` | `batch_key`, 可选 `reason` | `200` 返回撤回回执与最新有效轮次；`404` 未知批次 |
-| `POST /api/v1/refrac/rollback` | `target_epoch`, 可选 `reason` | `200` 返回回滚回执与全新围栏轮次；`404` 目标轮次不存在 |
+| `POST /api/v1/refrac/retract` | `batch_key`, 可选 `reason` | `200` 返回撤回回执（含 `rebuilt_weights`、`rebuilt_campaign_step` 与精确残差）和重建后的最新有效轮次；重复撤回返回 `already_retracted=true`；`404` 未知批次 |
+| `POST /api/v1/refrac/rollback` | `target_epoch`, 可选 `reason` | `200` 返回回滚回执与全新围栏轮次；围栏状态由目标边界内未撤回提交规范重放得到，已撤回废批不会随目标轮次快照复活；`404` 目标轮次不存在 |
 
 ## 5. CLI 命令契约
 
